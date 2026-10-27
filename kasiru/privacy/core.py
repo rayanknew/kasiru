@@ -448,17 +448,36 @@ class Privacy:
 
     DASHES = "-\u2010\u2011\u2012\u2013\u2014\u2212"   # cloud models rewrite the hyphen in [person-7] as a non-breaking hyphen or a dash
 
+    @classmethod
+    def _label_rx(cls, label):
+        """A token label as a model may echo it: exact for Latin; for a Cyrillic label the stem plus up to three letters,
+        because models decline it («организации-1072»). The number and the word boundaries keep it specific."""
+        if re.search(r"[А-Яа-яЁё]", label) and len(label) > 4:
+            return _esc(label[:-1]) + r"[а-яёА-ЯЁ]{0,3}"
+        return re.escape(label)
+
+    def _token_rx(self, label, num):
+        """Matches [label-N], [ label – N ], label‑N (brackets dropped by the model), any case."""
+        dashes = "".join("\\-" if c == "-" else c for c in self.DASHES)
+        return re.compile(r"(?<![\w\[])\[?\s*" + self._label_rx(label) + r"\s*[_\s" + dashes + r"]\s*" + num + r"(?!\d)\s*\]?", re.I)
+
     def unscrub(self, text):
-        low = text.lower()
+        low = fold(text)
         for tok, rec in sorted(self._token_items(), key=lambda kv: -len(kv[0])):
             label, _, num = tok.strip("[]").rpartition("-")
-            if label.lower() not in low:
+            if not num or fold(label[:4]) not in low:
                 continue
-            rx = r"\[\s*" + re.escape(label) + r"\s*[" + self.DASHES + r"]\s*" + num + r"\s*\]"
-            text, n = re.subn(rx, lambda m, v=rec["value"]: v, text, flags=re.I)
+            text, n = self._token_rx(label, num).subn(lambda m, v=rec["value"]: v, text)
             if n:
-                low = text.lower()
+                low = fold(text)
         return text
+
+    def unrestored(self, text):
+        """Tokens left in an answer after unscrub: shapes the model produced that no token in the table could claim."""
+        labels = set(self.labels.values()) | {"person", "org", "term", "email", "phone", "user", "code", "tg", "card", "iban", "crypto", "key", "hex", "seed", "url", "address"}
+        dashes = "".join("\\-" if c == "-" else c for c in self.DASHES)
+        rx = r"(?<![\w\[])\[?\s*(?:%s)\s*[_\s%s]\s*\d+(?!\d)\s*\]?" % ("|".join(self._label_rx(l) for l in labels), dashes)
+        return len(re.findall(rx, text, flags=re.I))
 
     def unscrub_message(self, message):
         """Restore values in content (string or parts) and in tool-call arguments."""

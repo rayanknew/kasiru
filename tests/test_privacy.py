@@ -60,6 +60,16 @@ class ScrubBasics(unittest.TestCase):
         for variant in ("[person-1]", "[Person-1]", "[PERSON \u2011 1]", "[person\u20131]", "[ person - 1 ]"):
             self.assertEqual(p.unscrub("re: " + variant + "."), "re: Jane Example.", variant)
         self.assertEqual(p.unscrub("[person-12] stays"), "[person-12] stays")   # a different number is not this token
+        self.assertEqual(p.unscrub("as person\u20111 said"), "as Jane Example said")   # brackets dropped by the model
+        self.assertEqual(p.unrestored("[person-12] and person_3 stay"), 2)
+
+    def test_declined_cyrillic_label_is_restored(self):
+        p = fresh(persons=["Игорь Примеров"], orgs=["ООО Пример"], token_labels={"person": "персона", "org": "организация"})
+        p.scrub("Игорь Примеров из ООО Пример", "personal", use_ner=False)
+        out = p.unscrub("Персона\u20111 из организации\u20111 звонил.")
+        self.assertEqual(out, "Игорь Примеров из ООО Пример звонил.")
+        self.assertEqual(p.unrestored(out), 0)
+        self.assertEqual(p.unrestored("Персона‑1 из организации‑9"), 2)
 
     def test_public_only_cuts_markup(self):
         p = fresh(persons=["Jane Example"])
