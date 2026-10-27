@@ -184,14 +184,14 @@ class Visibility(unittest.TestCase):
         self.assertEqual(resp["kasiru"]["backend"], "llama")
 
     def test_unrestored_tokens_are_counted(self):
-        CLOUD.answer = "see [person_1] and [PERSON-1]"
+        CLOUD.answer = "see [person-99] and [PERSON-1]"
         try:
             code, resp = chat("Jane Example", model="good")
         finally:
             CLOUD.answer = None
         self.assertEqual(resp["kasiru"]["backend"], "gemini")
         self.assertIn("Jane Example", resp["choices"][0]["message"]["content"])   # the tolerated form restored
-        self.assertEqual(resp["kasiru"]["unrestored"], 1)                           # the underscore form is counted, not hidden
+        self.assertEqual(resp["kasiru"]["unrestored"], 1)                           # a number no token owns is counted, not hidden
 
     def test_bad_response_shape_falls_through(self):
         CLOUD.raw_response = b"<html>proxy error</html>"

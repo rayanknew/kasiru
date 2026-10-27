@@ -459,7 +459,7 @@ class Privacy:
     def _token_rx(self, label, num):
         """Matches [label-N], [ label – N ], label‑N (brackets dropped by the model), any case."""
         dashes = "".join("\\-" if c == "-" else c for c in self.DASHES)
-        return re.compile(r"(?<![\w\[])\[?\s*" + self._label_rx(label) + r"\s*[_\s" + dashes + r"]\s*" + num + r"(?!\d)\s*\]?", re.I)
+        return re.compile(r"(?<![\w\[])(?:\[\s*)?" + self._label_rx(label) + r"\s*[_\s" + dashes + r"]\s*" + num + r"(?!\d)(?:\s*\])?", re.I)
 
     def unscrub(self, text):
         low = fold(text)
@@ -476,7 +476,7 @@ class Privacy:
         """Tokens left in an answer after unscrub: shapes the model produced that no token in the table could claim."""
         labels = set(self.labels.values()) | {"person", "org", "term", "email", "phone", "user", "code", "tg", "card", "iban", "crypto", "key", "hex", "seed", "url", "address"}
         dashes = "".join("\\-" if c == "-" else c for c in self.DASHES)
-        rx = r"(?<![\w\[])\[?\s*(?:%s)\s*[_\s%s]\s*\d+(?!\d)\s*\]?" % ("|".join(self._label_rx(l) for l in labels), dashes)
+        rx = r"(?<![\w\[])(?:\[\s*)?(?:%s)\s*[_\s%s]\s*\d+(?!\d)(?:\s*\])?" % ("|".join(self._label_rx(l) for l in labels), dashes)
         return len(re.findall(rx, text, flags=re.I))
 
     def unscrub_message(self, message):
@@ -517,12 +517,6 @@ class Privacy:
                 if isinstance(a, str):
                     out.append(a)
         return "\n".join(out)
-
-    def unrestored(self, text):
-        """Tokens left in an answer after unscrub: the model rewrote them beyond what unscrub tolerates."""
-        labels = set(self.labels.values()) | {"person", "org", "term", "email", "phone", "user", "code", "tg", "card", "iban", "crypto", "key", "hex", "seed", "url", "address"}
-        dashes = "".join("\\-" if c == "-" else c for c in self.DASHES)
-        return len(re.findall(r"\[\s*(?:%s)\s*[_\s%s]\s*\d+\s*\]" % ("|".join(map(re.escape, labels)), dashes), text, flags=re.I))
 
     def leak_check(self, cloud_text):
         """Values that had to be hidden (active entities and identifiers) but are present in the text for the cloud."""
