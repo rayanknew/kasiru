@@ -115,14 +115,20 @@ def _strip_think(message):
 
 
 def call_openai(b, model, body, env):
-    r = json.load(_open(_openai_request(b, env, _openai_payload(b, model, body, False)), b.get("timeout_s", 1800)))
-    if isinstance(r, list):
-        r = r[0]
-    if "error" in r:
-        raise Upstream(502, short_err(r["error"]))
-    ch = r["choices"][0]
-    u = r.get("usage") or {}
-    res = Result(_strip_think(ch["message"]), ch.get("finish_reason"), u.get("prompt_tokens"), u.get("completion_tokens"))
+    resp = _open(_openai_request(b, env, _openai_payload(b, model, body, False)), b.get("timeout_s", 1800))
+    try:
+        r = json.load(resp)
+        if isinstance(r, list):
+            r = r[0]
+        if "error" in r:
+            raise Upstream(502, short_err(r["error"]))
+        ch = r["choices"][0]
+        u = r.get("usage") or {}
+        res = Result(_strip_think(ch["message"]), ch.get("finish_reason"), u.get("prompt_tokens"), u.get("completion_tokens"))
+    except Upstream:
+        raise
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as e:   # HTML from a proxy, empty choices, odd shapes
+        raise Upstream(502, "bad response shape: %s" % short_err(repr(e))) from e
     check_answer(res)
     return res
 
@@ -165,8 +171,15 @@ def call_ollama(b, model, body, ollama_url):
         payload["tools"] = body["tools"]
     req = urllib.request.Request((b.get("url") or ollama_url).rstrip("/") + "/api/chat", data=json.dumps(payload).encode(),
                                  headers={"Content-Type": "application/json"})
-    r = json.load(_open(req, b.get("timeout_s", 7200)))
-    msg = _strip_think(r.get("message") or {"role": "assistant", "content": ""})
+    try:
+        r = json.load(_open(req, b.get("timeout_s", 7200)))
+        if "error" in r:
+            raise Upstream(502, short_err(r["error"]))
+        msg = _strip_think(r.get("message") or {"role": "assistant", "content": ""})
+    except Upstream:
+        raise
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        raise Upstream(502, "bad response shape: %s" % short_err(repr(e))) from e
     finish = "tool_calls" if msg.get("tool_calls") else ("length" if r.get("done_reason") == "length" else "stop")
     res = Result(msg, finish, r.get("prompt_eval_count"), r.get("eval_count"))
     check_answer(res)

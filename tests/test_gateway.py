@@ -33,8 +33,9 @@ CONF = {
     "backends": {
         "llama": {"kind": "openai", "url": LOCAL.url, "local": True, "classes": ["secret", "personal", "public"], "max_parallel": 1},
         "gemini": {"kind": "openai", "url": CLOUD.url, "key": "GEMINI_API_KEY", "classes": ["personal", "public"], "daily_requests": 1000, "price_in": 1.0, "price_out": 2.0},
+        "pubonly": {"kind": "openai", "url": CLOUD.url, "classes": ["public"]},
     },
-    "tiers": {"local": ["llama:m"], "good": ["gemini:g", "llama:m"], "cheap": ["gemini:g", "llama:m"]},
+    "tiers": {"local": ["llama:m"], "good": ["gemini:g", "llama:m"], "cheap": ["gemini:g", "llama:m"], "pub": ["pubonly:p", "llama:m"]},
 }
 json.dump(CONF, open(os.path.join(D, "kasiru.json"), "w"))
 json.dump({"persons": ["Jane Example"], "orgs": [], "pending": {"persons": [], "orgs": []}}, open(os.path.join(D, "entities.json"), "w"))
@@ -165,6 +166,45 @@ class Routing(unittest.TestCase):
     def test_bare_model_name_means_local(self):
         code, resp = chat("hello", model="some-local-model")
         self.assertEqual(resp["kasiru"]["backend"], "llama")
+
+
+class Visibility(unittest.TestCase):
+    """Every fallback is recorded somewhere the owner reads: the route, the audit line, the response."""
+
+    def test_class_drop_is_a_visible_skip(self):
+        code, resp = chat("hello", model="pub")
+        self.assertEqual(resp["kasiru"]["backend"], "llama")
+        self.assertTrue(any(r.get("skip") == "class personal not allowed" and r["backend"] == "pubonly" for r in resp["kasiru"]["route"]))
+        self.assertTrue(any("pubonly" in w for w in APP.cfg.warnings))
+
+    def test_unknown_class_falls_to_secret(self):
+        code, resp = chat("Jane Example", headers={"X-Data-Class": "privatee"})
+        self.assertEqual(resp["kasiru"]["class"], "secret")
+        self.assertEqual(resp["kasiru"]["class_requested"], "privatee")
+        self.assertEqual(resp["kasiru"]["backend"], "llama")
+
+    def test_unrestored_tokens_are_counted(self):
+        CLOUD.answer = "see [person_1] and [PERSON-1]"
+        try:
+            code, resp = chat("Jane Example", model="good")
+        finally:
+            CLOUD.answer = None
+        self.assertEqual(resp["kasiru"]["backend"], "gemini")
+        self.assertIn("Jane Example", resp["choices"][0]["message"]["content"])   # the tolerated form restored
+        self.assertEqual(resp["kasiru"]["unrestored"], 1)                           # the underscore form is counted, not hidden
+
+    def test_bad_response_shape_falls_through(self):
+        CLOUD.raw_response = b"<html>proxy error</html>"
+        code, resp = chat("hello", model="good")
+        self.assertEqual(code, 200)
+        self.assertTrue(any("bad response shape" in (r.get("error") or "") for r in resp["kasiru"]["route"]))   # recorded as a 502 ...
+        self.assertEqual(resp["kasiru"]["backend"], "gemini")                                                      # ... then retried once, like any transient 502
+
+    def test_audit_carries_detector_label(self):
+        chat("hello")
+        with open(APP.cfg.audit_file) as f:
+            last = json.loads(f.read().splitlines()[-1])
+        self.assertEqual(last["ner"], "off")
 
 
 class Tools(unittest.TestCase):

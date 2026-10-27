@@ -10,6 +10,7 @@ class FakeUpstream:
         self.requests = []
         self.fail_with = None        # (code, body) for the next request
         self.answer = None           # fixed content instead of the echo
+        self.raw_response = None     # a raw body (bytes) to send once, as is, with status 200
         srv = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         srv.daemon_threads = True
         self.srv = srv
@@ -37,6 +38,14 @@ class FakeUpstream:
                 n = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(n) or b"{}")
                 fake.requests.append({"path": self.path, "headers": dict(self.headers), "body": body})
+                if fake.raw_response is not None:
+                    data = fake.raw_response
+                    fake.raw_response = None
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
                 if fake.fail_with:
                     code, msg = fake.fail_with
                     fake.fail_with = None

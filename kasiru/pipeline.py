@@ -50,16 +50,28 @@ class Pipeline:
     # ---------- 1. classify ----------
     def classify(self, ctx):
         h, body, c = ctx.headers, ctx.body, ctx.client
-        data_class = (c.get("class") or h.get("X-Data-Class") or body.get("data_class") or c.get("default_class") or self.cfg["default_class"]).lower()
-        if data_class not in DATA_CLASSES:
-            data_class = "personal"
+        requested = (c.get("class") or h.get("X-Data-Class") or body.get("data_class") or c.get("default_class") or self.cfg["default_class"])
+        data_class = str(requested).lower()
+        if data_class not in DATA_CLASSES:          # an unknown class falls to the most restrictive one, and the audit says what was asked
+            ctx.rec["class_requested"] = str(requested)[:40]
+            data_class = "secret"
         ctx.data_class = data_class
         ctx.stage = h.get("X-Stage") or body.get("stage") or ""
         ctx.project = h.get("X-Project") or body.get("project") or ctx.client_name or ""
         ctx.secret_mode = (h.get("X-Secret-Mode") or body.get("secret_mode") or c.get("secret_mode") or "local").lower()
         ctx.model_req = body.get("model") or c.get("default_tier") or "good"
         ctx.rec.update(stage=ctx.stage, project=ctx.project, **{"class": data_class, "model_req": ctx.model_req})
-        ctx.candidates = self.router.candidates(ctx.model_req, data_class)
+        ctx.candidates = []
+        for (backend, model), why in self.router.candidates_with_reasons(ctx.model_req, data_class):
+            if why:
+                ctx.rec["route"].append({"backend": backend, "model": model, "skip": why})
+            else:
+                ctx.candidates.append((backend, model))
+        if not ctx.candidates:
+            ctx.candidates = [self.router.local_default()]
+        if self.privacy.degraded:
+            ctx.rec["degraded"] = list(self.privacy.degraded)
+        ctx.rec["ner"] = self.privacy.ner_label
 
     # ---------- 2. protect ----------
     def protect(self, ctx):
@@ -117,9 +129,9 @@ class Pipeline:
                 ctx.rec["route"].append({"backend": backend, "skip": "tools not allowed for this class"})
                 continue
             if not local and ctx.data_class != "public":
-                leaks = self.privacy.leak_check(json.dumps(use_msgs, ensure_ascii=False))   # the barrier BEFORE sending
+                leaks = self.privacy.leak_check(self.privacy.messages_text(use_msgs))   # the barrier BEFORE sending, on the real text
                 if leaks:
-                    ctx.rec["route"].append({"backend": backend, "skip": "leak %d" % leaks})
+                    ctx.rec["route"].append({"backend": backend, "skip": "leak %d" % leaks, "kinds": [l.split(":")[0] for l in self.privacy.last_leaks[:5]]})
                     ctx.rec["forced_local"] = "leak"
                     self.log("[%s] %s: skip (%d values left in clear text - local only): %s" % (ctx.stage, backend, leaks, ", ".join(self.privacy.last_leaks[:5])))
                     continue
@@ -131,6 +143,10 @@ class Pipeline:
                 if bad:
                     self.router.account(backend, res.tokens_in, res.tokens_out, 0)
                     raise B.Upstream(498, bad)
+                if not local and res.tokens_in is None:        # a provider without usage: estimate, and say so, or the budget never trips
+                    res.tokens_in = sum(len(str(m.get("content") or "")) for m in use_msgs) // 3
+                    res.tokens_out = len(res.text) // 3
+                    ctx.rec["tokens_estimated"] = True
                 cost = self.router.price(backend, model, res.tokens_in, res.tokens_out)
                 self.router.account(backend, res.tokens_in, res.tokens_out, cost)
                 ctx.rec["route"].append({"backend": backend, "model": model, "ms": int((time.time() - t1) * 1000), "in": res.tokens_in, "out": res.tokens_out, "finish": res.finish})
@@ -167,8 +183,11 @@ class Pipeline:
     def restore(self, ctx):
         res = ctx.result
         if not self.router.is_local(ctx.backend):
-            ctx.rec["leaks"] = 0
+            ctx.rec["leaks"] = 0                              # the barrier ran and passed for this backend (a leak skips it)
             res.message = self.privacy.unscrub_message(res.message)
+            left = self.privacy.unrestored(self.privacy.messages_text([res.message]))
+            if left:
+                ctx.rec["unrestored"] = left
         if ctx.secret_parts:
             self._secret_part(ctx)
         self._hook("after_restore", ctx)
@@ -188,6 +207,8 @@ class Pipeline:
             ctx.rec["route"].append({"backend": lb, "model": lm, "in": r.tokens_in, "out": r.tokens_out, "secret_part": True, "ms": int((time.time() - ts) * 1000)})
         except B.Upstream as e:
             ctx.rec["secret_error"] = str(e)[:120]
+            c = ctx.result.message.get("content") or ""
+            ctx.result.message["content"] = c + "\n\n### Secret part: local model unavailable, not processed"
 
     # ---------- 6 + 7. audit and respond ----------
     def respond(self, ctx):
@@ -201,7 +222,7 @@ class Pipeline:
         resp = {"id": "kasiru-%d" % int(ctx.t0 * 1000), "object": "chat.completion", "created": int(ctx.t0), "model": "%s:%s" % (ctx.backend, ctx.model),
                 "choices": [{"index": 0, "message": res.message, "finish_reason": res.finish or "stop"}],
                 "usage": {"prompt_tokens": res.tokens_in or 0, "completion_tokens": res.tokens_out or 0, "total_tokens": (res.tokens_in or 0) + (res.tokens_out or 0)},
-                "kasiru": {k: ctx.rec[k] for k in ("class", "backend", "model", "replaced", "secret_lines", "route", "cost", "ms", "forced_local") if k in ctx.rec}}
+                "kasiru": {k: ctx.rec[k] for k in ("class", "backend", "model", "replaced", "secret_lines", "route", "cost", "ms", "forced_local", "secret_error", "unrestored", "degraded", "class_requested") if k in ctx.rec}}
         return 200, resp
 
     def handle(self, body, headers, client=None):
@@ -219,7 +240,7 @@ class Pipeline:
         after the first bytes. Otherwise the answer is collected and sent as one chunk."""
         ctx = Ctx(body, headers, client)
         self.classify(ctx)
-        return all(self.router.is_local(bk) for bk, _ in ctx.candidates)
+        return all(self.router.is_local(bk) and self.cfg.backends[bk].get("kind") != "ollama" for bk, _ in ctx.candidates)
 
     def stream(self, body, headers, client=None):
         """Generator of SSE chunk dicts for an all-local route; raises Upstream if no local backend answers."""
@@ -262,6 +283,9 @@ class Pipeline:
                         usage = chunk["_usage"]
                         continue
                     yield chunk
+            except Exception as e:  # noqa: BLE001  - after the first bytes nothing can be retried, but the audit must not look like a success
+                ctx.rec["error"] = "stream: %s" % str(e)[:160]
+                raise
             finally:
                 if sem is not None:
                     sem.release()

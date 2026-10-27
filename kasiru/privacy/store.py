@@ -7,8 +7,11 @@ import threading
 _save_lock = threading.Lock()
 
 
-def load(path, default):
-    """A truncated file (interrupted write) falls back to .bak instead of silently returning an empty dict."""
+def load(path, default, required=False):
+    """A truncated file (interrupted write) falls back to .bak instead of silently returning an empty dict.
+    required=True: when the file exists but neither it nor .bak parses, raise instead of returning *default*
+    (the token table must never be rebuilt from nothing: counters would restart and restore wrong names)."""
+    existed = os.path.exists(path)
     for cand in (path, path + ".bak"):
         try:
             with open(cand, encoding="utf-8") as f:
@@ -17,6 +20,8 @@ def load(path, default):
             continue
         except Exception as e:  # noqa: BLE001
             print("kasiru: cannot read %s: %s - trying backup" % (cand, e), file=sys.stderr)
+    if required and existed:
+        raise RuntimeError("kasiru: %s and its .bak are both unreadable; refusing to start with an empty table" % path)
     return default
 
 

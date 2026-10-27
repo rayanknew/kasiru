@@ -128,6 +128,15 @@ class Config:
                     raise ValueError("config: backend %s: unknown data class %r" % (name, c))
             if not self.is_local(name) and "secret" in b["classes"]:
                 raise ValueError("config: backend %s is not local and may not accept class secret" % name)
+        self.warnings = []
+        for tier, cands in d["tiers"].items():
+            for c in cands:
+                backend, model = c.split(":", 1)
+                b = d["backends"][backend]
+                if not self.is_local(backend) and b.get("classes") == ["public"]:
+                    self.warnings.append("tier %s: %s accepts only class public (add \"classes\" to the backend if personal data may go there)" % (tier, backend))
+                if not self.is_local(backend) and b.get("daily_cost") and not ((b.get("prices") or {}).get(model) or b.get("price_in") or b.get("price_out")):
+                    raise ValueError("config: backend %s has daily_cost but no price for %s (price_in/price_out or prices[model])" % (backend, model))
         for name, c in d["clients"].items():
             if c.get("key_env") and not self.env.get(c["key_env"]):
                 raise ValueError("config: client %s: key_env %s is not set" % (name, c["key_env"]))

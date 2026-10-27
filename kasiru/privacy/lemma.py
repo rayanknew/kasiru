@@ -87,6 +87,11 @@ def analyze(word, name_first=False):
             "place_org": any(p.is_known and any(t in str(p.tag) for t in PLACE_ORG_TAGS) for p in parses)}
 
 
+def status():
+    """{"ru": bool, "uk": bool} - whether a morphology dictionary is loadable for each language."""
+    return {lang: bool(_analyzer(lang)) for lang in ("ru", "uk")}
+
+
 def lemma(word, name_first=False):
     key = (word, name_first)
     r = _cache.get(key)

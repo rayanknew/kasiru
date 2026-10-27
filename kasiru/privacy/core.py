@@ -103,9 +103,12 @@ def _rx_word(p, morph_known):
     return _esc(p[:-1]) + r"[а-яёА-ЯЁa-zA-Z]{0,3}"
 
 
+BOUNDARY_L, BOUNDARY_R = r"(?<![\w-])", r"(?![\w-])"   # one boundary for the substitution AND the leak check (symmetry)
+
+
 def term_regex(term, morph_known=lambda w: False):
     parts = [_rx_word(p, morph_known) for p in term.split()]
-    return re.compile(r"(?<![\w-])" + r"[\s«»\"']+".join(parts) + r"(?![\w-])", re.I)
+    return re.compile(BOUNDARY_L + r"[\s«»\"']+".join(parts) + BOUNDARY_R, re.I)
 
 
 class Privacy:
@@ -128,10 +131,25 @@ class Privacy:
         ner = o.get("ner", "auto")
         if ner == "auto":
             ner = "natasha" if (ner_ru and ner_ru.available()) else ("ollama" if self.ner_model else "off")
+        elif ner == "natasha" and not (ner_ru and ner_ru.available()):
+            raise RuntimeError("privacy.ner=natasha but natasha is not importable (pip install 'kasiru[ru]')")
+        elif ner == "ollama" and not self.ner_model:
+            raise RuntimeError("privacy.ner=ollama needs privacy.ner_model")
+        elif ner not in ("natasha", "ollama", "off"):
+            raise RuntimeError("privacy.ner must be auto | natasha | ollama | off, not %r" % ner)
         self.ner_backend = ner
         self.ner_uk = bool(ner == "natasha" and ner_uk is not None and ner_uk.available())
         self.ner_label = ner + ("+uk" if self.ner_uk else "")
-        self.tokens = _load(self.tokens_path, {"map": {}, "counters": {}})
+        # what is missing: optional validators, morphology dictionaries - printed once and carried in every audit line
+        morph = _lemma_mod.status()
+        self.degraded = list(P.MISSING) + ["pymorphy2-%s" % l for l, ok in morph.items() if not ok and (l == "ru" or self.ner_uk)]
+        if P.phonenumbers is not None:
+            bad = [r for r in self.phone_regions if r not in P.phonenumbers.SUPPORTED_REGIONS]
+            if bad:
+                raise RuntimeError("privacy.phone_regions: unknown region(s) %s" % ", ".join(bad))
+        if self.degraded:
+            self.log("privacy: degraded - missing %s" % ", ".join(self.degraded))
+        self.tokens = _load(self.tokens_path, {"map": {}, "counters": {}}, required=True)
         self.ner_cache = _load(self.cache_path, {})
         self.last_leaks = []
         self.reload_entities()
@@ -198,20 +216,22 @@ class Privacy:
             h = hashlib.sha256(text.encode()).hexdigest()[:24]
             if h in self.ner_cache:
                 return self.ner_cache[h]
-            r = ner_ru.detect(text) or {"persons": [], "orgs": []}
+            r = ner_ru.detect(text)
+            if r is None:                                   # the library failed at call time: an error, not "nothing found"
+                return {"persons": [], "orgs": [], "error": "natasha detector unavailable"}
             if ner_uk is not None and self.ner_uk:
-                ru = ner_uk.detect(text) or {}
+                ru = ner_uk.detect(text)
+                if ru is None:
+                    return {"persons": [], "orgs": [], "error": "ukrainian detector unavailable"}
                 locs = {x.lower() for x in ru.get("locs", [])}
                 for k in ("persons", "orgs"):
                     r[k] = [x for x in dict.fromkeys(list(r.get(k, [])) + list(ru.get(k, []))) if x.lower() not in locs]
                 r["locs"] = sorted(locs)
             r = {k: [x for x in r.get(k, []) if self._plausible(x, k)] for k in ("persons", "orgs")}
-            self.ner_cache[h] = r
-            _save(self.cache_path, self.ner_cache)
+            self._cache_put(h, r)
             return r
-        if not self.ner_model:
-            return {"persons": [], "orgs": []}
         found = {"persons": [], "orgs": []}
+        error = None
         for i in range(0, len(text), chunk):
             part = text[i:i + chunk]
             h = hashlib.sha256(part.encode()).hexdigest()[:24]
@@ -219,11 +239,25 @@ class Privacy:
                 r = self.ner_cache[h]
             else:
                 r = self._ner_call(part)
-                self.ner_cache[h] = r
-                _save(self.cache_path, self.ner_cache)
+                if r.get("error"):
+                    error = r["error"]                      # never cached: the next request retries the detector
+                else:
+                    self._cache_put(h, r)
             for k in found:
                 found[k] += [x for x in r.get(k, []) if isinstance(x, str) and 2 < len(x) < 60]
-        return {k: list(dict.fromkeys(v)) for k, v in found.items()}
+        out = {k: list(dict.fromkeys(v)) for k, v in found.items()}
+        if error:
+            out["error"] = error
+        return out
+
+    _CACHE_MAX = 20000
+
+    def _cache_put(self, h, r):
+        if len(self.ner_cache) >= self._CACHE_MAX:         # bounded: drop the oldest half instead of growing forever
+            for k in list(self.ner_cache)[: self._CACHE_MAX // 2]:
+                del self.ner_cache[k]
+        self.ner_cache[h] = r
+        _save(self.cache_path, self.ner_cache)
 
     def _stem_known(self, x):
         st = {fold(stem(w)) for w in x.split()}
@@ -236,7 +270,7 @@ class Privacy:
 
     def _plausible(self, x, kind):
         """Junk filter for detector hits: tokens, too short, lower-case, numbers, generic words, already known."""
-        if len(x) < 4 or len(x) > 60 or x.lower() in {w.lower() for w in self.entities["ignore"]}:
+        if not x.strip() or len(x) < 4 or len(x) > 60 or x.lower() in {w.lower() for w in self.entities["ignore"]}:
             return False
         if TOKEN_LIKE.match(x.strip()) and re.search(r"\d", x) or x.lower().strip("[]") in self.generic or x.lower().split()[0] in self.generic:
             return False
@@ -330,21 +364,22 @@ class Privacy:
             known = {fold(x) for lst in (self.entities["persons"], self.entities["orgs"], self.entities["ignore"],
                                           self.entities["pending"]["persons"], self.entities["pending"]["orgs"]) for x in lst}
             new = 0
-            for k, kind in (("persons", "persons"), ("orgs", "orgs")):
-                for name in r.get(k, []):
-                    if fold(name) in known or self._stem_known(name):
-                        continue
-                    known.add(fold(name))
-                    new += 1
-                    if strong(name, kind) or self.protect_all:
-                        self.entities[kind].append(name)
-                        self.entities.setdefault("auto", []).append(name)
-                    else:                        # a weak hit waits for the owner's decision and is not replaced
-                        self.entities["pending"].setdefault(kind, []).append(name)
-            if new:
-                rep["ner_new"] = new
-                self.save_entities()
-                self.reload_entities()
+            with _lock:                          # append + save + reload as one unit: a parallel reload must not drop a new name
+                for k, kind in (("persons", "persons"), ("orgs", "orgs")):
+                    for name in r.get(k, []):
+                        if fold(name) in known or self._stem_known(name):
+                            continue
+                        known.add(fold(name))
+                        new += 1
+                        if strong(name, kind) or self.protect_all:
+                            self.entities[kind].append(name)
+                            self.entities.setdefault("auto", []).append(name)
+                        else:                    # a weak hit waits for the owner's decision and is not replaced
+                            self.entities["pending"].setdefault(kind, []).append(name)
+                if new:
+                    rep["ner_new"] = new
+                    self.save_entities()
+                    self.reload_entities()
         # layer 2: by lemma (morphology), then by stem regex (Latin, quotes, no morphology)
         if self.ner_backend == "natasha" and ner_ru is not None:
             terms = [(t, "person") for t in self.entities["persons"]] + [(t, "org") for t in self.entities["orgs"]] + [(t, "term") for t in self.entities["terms"]]
@@ -357,7 +392,10 @@ class Privacy:
             for t in self.entities["orgs"]:
                 canon[t] = t
                 canon[LEGAL.sub("", t).strip(" «»\"")] = t
-            hits = ner_ru.find_terms(text, [(t, k) for t, k in terms if len(t) >= 3]) or []
+            hits = ner_ru.find_terms(text, [(t, k) for t, k in terms if len(t) >= 3])
+            if hits is None:
+                rep["ner_error"] = (rep.get("ner_error") or "") + " lemma matcher unavailable"
+                hits = []
             for a_, b_, term, kind in reversed(hits):
                 text = text[:a_] + self._token(kind, canon.get(term, term)) + text[b_:]
                 rep["replaced"][kind] = rep["replaced"].get(kind, 0) + 1
@@ -391,6 +429,8 @@ class Privacy:
         for m in messages:
             c = m.get("content")
             role = m.get("role")
+            if isinstance(m.get("name"), str) and m["name"]:
+                m = dict(m, name=one(m["name"], role))
             if isinstance(c, str):
                 m = dict(m, content=one(c, role))
             elif isinstance(c, list):
@@ -438,9 +478,36 @@ class Privacy:
             m["tool_calls"] = tcs
         return m
 
+    def _active(self):
+        return {fold(x) for x in self.entities["persons"] + self.entities["orgs"] + list(self.entities["terms"])}
+
+    @staticmethod
+    def messages_text(messages):
+        """The text a cloud backend would actually see, unescaped: contents, parts, names, tool-call arguments."""
+        out = []
+        for m in messages:
+            c = m.get("content")
+            if isinstance(c, str):
+                out.append(c)
+            elif isinstance(c, list):
+                out += [p.get("text", "") for p in c if isinstance(p, dict)]
+            if isinstance(m.get("name"), str):
+                out.append(m["name"])
+            for tc in m.get("tool_calls") or []:
+                a = (tc.get("function") or {}).get("arguments")
+                if isinstance(a, str):
+                    out.append(a)
+        return "\n".join(out)
+
+    def unrestored(self, text):
+        """Tokens left in an answer after unscrub: the model rewrote them beyond what unscrub tolerates."""
+        labels = set(self.labels.values()) | {"person", "org", "term", "email", "phone", "user", "code", "tg", "card", "iban", "crypto", "key", "hex", "seed", "url", "address"}
+        dashes = "".join("\\-" if c == "-" else c for c in self.DASHES)
+        return len(re.findall(r"\[\s*(?:%s)\s*[_\s%s]\s*\d+\s*\]" % ("|".join(map(re.escape, labels)), dashes), text, flags=re.I))
+
     def leak_check(self, cloud_text):
         """Values that had to be hidden (active entities and identifiers) but are present in the text for the cloud."""
-        active = {fold(x) for x in self.entities["persons"] + self.entities["orgs"]}
+        active = self._active()
         low = fold(cloud_text)
         leaks = 0
         self.last_leaks = []
@@ -450,14 +517,14 @@ class Privacy:
                 continue
             if rec["kind"] in ("person", "org", "term") and fold(rec["canonical"]) not in active:
                 continue   # a stale token (entity removed by the owner) is not a leak
-            if re.search(r"(?<!\w)" + re.escape(fold(v)) + r"(?!\w)", low):
+            if re.search(BOUNDARY_L + re.escape(fold(v)) + BOUNDARY_R, low):
                 leaks += 1
                 self.last_leaks.append("%s:%s" % (rec["kind"], rec["canonical"]))
         return leaks
 
     def purge_tokens(self):
         """Drop tokens of entities that are no longer active (after a dictionary clean-up)."""
-        active = {fold(x) for x in self.entities["persons"] + self.entities["orgs"]}
+        active = self._active()
         before = len(self.tokens["map"])
 
         def stale(r):
@@ -469,5 +536,5 @@ class Privacy:
 
         with _lock:
             self.tokens["map"] = {t: r for t, r in self.tokens["map"].items() if not stale(r)}
-        _save(self.tokens_path, self.tokens)
+            _save(self.tokens_path, self.tokens)
         return before - len(self.tokens["map"])

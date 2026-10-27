@@ -46,6 +46,9 @@ def cmd_check(a):
     p = Privacy(cfg.conf_dir, cfg.state_dir, cfg.privacy, log=lambda *x: None)
     print("detector: %s; dictionary: %d persons, %d orgs, %d terms; tokens: %s" % (
         p.ner_label, len(p.entities["persons"]), len(p.entities["orgs"]), len(p.entities["terms"]), p.tokens["counters"] or {}))
+    for w in cfg.warnings:
+        print("  warning:", w)
+    print("degraded: " + (", ".join(p.degraded) if p.degraded else "nothing missing"))
 
 
 def cmd_scrub(a):

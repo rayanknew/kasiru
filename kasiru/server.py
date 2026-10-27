@@ -42,12 +42,19 @@ class App:
         self.audit = Audit(cfg.audit_file)
         self.pipeline = Pipeline(cfg, self.router, self.privacy, self.audit, self.log)
         self.log("config loaded: backends %s; tiers %s; clients %s" % (", ".join(cfg.backends), ", ".join(cfg.tiers), ", ".join(cfg["clients"]) or "(none - open)"))
+        for w in cfg.warnings:
+            self.log("config warning: " + w)
+        if self.privacy.degraded:
+            self.log("privacy degraded: missing " + ", ".join(self.privacy.degraded))
 
     def stats(self):
         s = self.router.stats()
         s["entities"] = {k: len(v) for k, v in self.privacy.entities.items() if isinstance(v, list)}
         s["pending"] = self.privacy.entities.get("pending")
         s["tokens"] = self.privacy.tokens["counters"]
+        s["ner"] = self.privacy.ner_label
+        s["degraded"] = list(self.privacy.degraded)
+        s["config_warnings"] = list(self.cfg.warnings)
         return s
 
     def health(self):
@@ -232,6 +239,8 @@ def make_handler(app):
                     code, resp = app.pipeline.handle(body, headers, client)
                 except Exception as e:  # noqa: BLE001
                     app.log("handler error: %r\n%s" % (e, traceback.format_exc()))
+                    app.audit.write({"ts": datetime.now().isoformat(timespec="seconds"), "client": name, "stage": headers.get("X-Stage") or body.get("stage") or "",
+                                     "project": headers.get("X-Project") or body.get("project") or name, "error": "internal: %r" % e})
                     return self._send(500, {"error": {"message": str(e), "type": "kasiru_internal"}})
                 if body.get("stream") and code == 200:   # cloud route: the answer is restored first, then sent as one chunk
                     msg = resp["choices"][0]["message"]
@@ -268,6 +277,8 @@ def make_handler(app):
                 self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError):
                 gen.close()
+            except Exception as e:  # noqa: BLE001  - mid-stream upstream failure: already in the audit line, log it too, client gets a cut stream
+                app.log("stream error: %r" % e)
 
     return Handler
 

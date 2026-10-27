@@ -48,6 +48,9 @@ PATTERNS = [
                            r"\s*,?\s*(?:No\.?:?|№)?\s*\d{1,4}[A-Za-z]?(?:\s*(?:/|Daire|D\.|Kat|Apt\.?|apt\.?|Office)\s*\d{1,3})?")),
 ]
 
+MISSING = [n for n, m in (("phonenumbers", phonenumbers), ("python-stdnum", _luhn), ("mnemonic", _BIP39)) if not m]
+"""Optional validators that are not installed; reported at startup, in ``kasiru check`` and in the audit record."""
+
 SEED_RUN = re.compile(r"\b(?:[a-z]{3,8}[ ,]+){11,23}[a-z]{3,8}\b")
 PHONE = re.compile(r"(?<![\d\w])\+?\d[\d\s()-]{8,}\d(?![\d\w])")
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}(?:\s*[-–/]\s*\d{4}-\d{2}-\d{2})?$")
@@ -110,5 +113,5 @@ def valid(kind, raw):
             v = re.split(r"\s*[:=]\s*", raw, 1)[1].strip("\"'")
             return bool(re.search(r"\d", v) or len(v) >= 16)
     except Exception:  # noqa: BLE001
-        return False
+        return True   # a validator that crashes must not leave the value in clear text: tokenise on doubt
     return True

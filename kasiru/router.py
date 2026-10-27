@@ -10,6 +10,8 @@ import os
 import threading
 import time
 
+from .privacy.store import load as _load
+
 
 class Router:
     def __init__(self, config, log=print):
@@ -18,10 +20,10 @@ class Router:
         self._lock = threading.RLock()
         self._sems = {}
         self.quota_path = os.path.join(config.state_dir, "quota.json")
-        try:
-            with open(self.quota_path, encoding="utf-8") as f:
-                self.quota = json.load(f)
-        except Exception:  # noqa: BLE001
+        self.quota = _load(self.quota_path, None)
+        if self.quota is None:
+            if os.path.exists(self.quota_path):
+                log("quota state unreadable - daily counters and cool-downs reset")
             self.quota = {"days": {}, "cooldown": {}}
         self.quota.setdefault("days", {})
         self.quota.setdefault("cooldown", {})
@@ -66,6 +68,11 @@ class Router:
         tmp = self.quota_path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(self.quota, f, indent=1)
+        if os.path.exists(self.quota_path):
+            try:
+                os.replace(self.quota_path, self.quota_path + ".bak")
+            except OSError:
+                pass
         os.replace(tmp, self.quota_path)
 
     def price(self, backend, model, tin, tout):
@@ -93,7 +100,11 @@ class Router:
         return tuple(self.cfg.tiers["local"][0].split(":", 1))
 
     def candidates(self, model_req, data_class):
-        """-> [(backend, model)] in order of attempts."""
+        """-> [(backend, model)] in order of attempts. ``self.dropped`` is not used; see candidates_with_reasons."""
+        return [c for c, why in self.candidates_with_reasons(model_req, data_class) if why is None] or [self.local_default()]
+
+    def candidates_with_reasons(self, model_req, data_class):
+        """-> [((backend, model), None | skip reason)] so that a candidate dropped for its data class is visible in the audit."""
         tiers, backends = self.cfg.tiers, self.cfg.backends
         local_default = self.cfg.tiers["local"][0]
         if model_req in tiers:
@@ -109,10 +120,13 @@ class Router:
         for c in cands:
             backend, model = c.split(":", 1)
             b = backends.get(backend)
-            if not b or data_class not in b.get("classes", []):
-                continue
-            out.append((backend, model))
-        return out or [self.local_default()]
+            if not b:
+                out.append(((backend, model), "unknown backend"))
+            elif data_class not in b.get("classes", []):
+                out.append(((backend, model), "class %s not allowed" % data_class))
+            else:
+                out.append(((backend, model), None))
+        return out
 
     def stats(self):
         today = dt.date.today().isoformat()

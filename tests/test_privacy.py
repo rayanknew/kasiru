@@ -92,6 +92,61 @@ class ScrubBasics(unittest.TestCase):
         self.assertIn("Application", out)
 
 
+class Symmetry(unittest.TestCase):
+    def test_hyphenated_longer_name_is_neither_replaced_nor_a_leak(self):
+        p = fresh(persons=["Иван Петров"])
+        out, rep = p.scrub("Приехал Иван Петров-Водкин.", "personal", use_ner=False)
+        self.assertEqual(rep["replaced"], {})
+        self.assertEqual(p.leak_check(out), 0)
+
+    def test_terms_are_leak_checked_and_kept_on_purge(self):
+        d = tempfile.mkdtemp(prefix="kasiru-terms-")
+        with open(os.path.join(d, "entities.json"), "w", encoding="utf-8") as f:
+            json.dump({"persons": [], "orgs": [], "terms": {"Project Nightjar": 1}, "pending": {"persons": [], "orgs": []}}, f)
+        p = Privacy(d, d, {"ner": "off"}, log=lambda *a: None)
+        out, rep = p.scrub("status of Project Nightjar", "personal", use_ner=False)
+        self.assertEqual(rep["replaced"]["term"], 1)
+        self.assertEqual(p.leak_check("Project Nightjar is late"), 1)
+        self.assertEqual(p.purge_tokens(), 0)
+
+    def test_quotes_in_value_do_not_hide_a_leak(self):
+        p = fresh(orgs=['ООО "Ромашка"'])
+        p._token("org", 'ООО "Ромашка"')
+        self.assertEqual(p.leak_check(Privacy.messages_text([{"role": "user", "content": 'договор с ООО "Ромашка" подписан'}])), 1)
+
+    def test_message_name_field_is_scrubbed(self):
+        p = fresh(persons=["Jane Example"])
+        out, rep, _ = p.scrub_messages([{"role": "user", "name": "Jane Example", "content": "hi"}], "personal", use_ner=False)
+        self.assertNotIn("Jane Example", out[0]["name"])
+
+
+class DetectorErrors(unittest.TestCase):
+    def test_ollama_detector_failure_is_reported_not_cached(self):
+        p = fresh(ner="ollama", ner_model="nope", ollama_url="http://127.0.0.1:9")
+        out, rep = p.scrub("Some text with Jane Example", "personal", use_ner=True)
+        self.assertTrue(rep["ner_error"])
+        self.assertEqual(p.ner_cache, {})
+
+    def test_configured_detector_must_exist(self):
+        with self.assertRaises(RuntimeError):
+            fresh(ner="ollama")              # no model
+        with self.assertRaises(RuntimeError):
+            fresh(ner="nonsense")
+
+    def test_degraded_list_is_exposed(self):
+        p = fresh()
+        self.assertIsInstance(p.degraded, list)
+
+    def test_corrupt_token_table_refuses_to_start(self):
+        d = tempfile.mkdtemp(prefix="kasiru-corrupt-")
+        with open(os.path.join(d, "entities.json"), "w") as f:
+            json.dump({"persons": [], "orgs": []}, f)
+        with open(os.path.join(d, "tokens.json"), "w") as f:
+            f.write("{not json")
+        with self.assertRaises(RuntimeError):
+            Privacy(d, d, {"ner": "off"}, log=lambda *a: None)
+
+
 class Messages(unittest.TestCase):
     def test_scrub_messages_parts_and_tool_calls(self):
         p = fresh(persons=["Jane Example"])
