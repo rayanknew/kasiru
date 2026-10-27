@@ -7,6 +7,8 @@ Administrative paths (``/v1/kasiru/entities``, ``/v1/kasiru/reload``) are allowe
 client with ``"admin": true``.
 """
 import json
+import time
+from datetime import datetime
 import traceback
 import urllib.error
 import urllib.request
@@ -122,11 +124,45 @@ def make_handler(app):
             return h
 
         # ---- ollama pass-through for legacy clients ----
+        def _embeddings(self, body, emb, ollama_form):
+            """embeddings always stay local (cfg.embeddings.url, e.g. llama-server with bge-m3). Accepts the OpenAI form
+            (/v1/embeddings: input) and the Ollama form (/api/embed: input|prompt) and answers in the same form; the audit line
+            carries counts only (texts, chars, ms), never the text."""
+            try:
+                req_body = json.loads(body or b"{}")
+            except Exception:  # noqa: BLE001
+                return self._send(400, {"error": {"message": "bad json", "type": "kasiru_request"}})
+            inp = req_body.get("input") if req_body.get("input") is not None else req_body.get("prompt")
+            texts = [inp] if isinstance(inp, str) else list(inp or [])
+            if not texts:
+                return self._send(400, {"error": {"message": "empty input", "type": "kasiru_request"}})
+            t0 = time.time()
+            req = urllib.request.Request(emb["url"].rstrip("/") + "/embeddings",
+                                         data=json.dumps({"model": emb.get("model", "bge-m3"), "input": texts}).encode(),
+                                         headers={"Content-Type": "application/json"})
+            try:
+                r = json.load(urllib.request.urlopen(req, timeout=600))
+            except urllib.error.HTTPError as e:
+                return self._send(502, {"error": {"message": "embeddings: %s %s" % (e.code, e.read().decode(errors="replace")[:200]), "type": "kasiru_upstream"}})
+            except Exception as e:  # noqa: BLE001
+                return self._send(502, {"error": {"message": "embeddings: %s" % e, "type": "kasiru_upstream"}})
+            vecs = [d["embedding"] for d in r.get("data", [])]
+            app.audit.write({"ts": datetime.now().isoformat(timespec="seconds"), "client": self.headers.get("X-Client") or "",
+                             "stage": self.headers.get("X-Stage") or req_body.get("stage") or "embeddings",
+                             "project": self.headers.get("X-Project") or req_body.get("project") or "",
+                             "class": "local", "backend": "embeddings", "model": emb.get("model", "bge-m3"),
+                             "texts": len(texts), "chars": sum(len(t) for t in texts), "ms": int((time.time() - t0) * 1000)})
+            if ollama_form:
+                return self._send(200, {"model": emb.get("model", "bge-m3"), "embeddings": vecs})
+            return self._send(200, {"object": "list", "model": emb.get("model", "bge-m3"),
+                                    "data": [{"object": "embedding", "index": i, "embedding": v} for i, v in enumerate(vecs)],
+                                    "usage": r.get("usage", {"prompt_tokens": 0, "total_tokens": 0})})
+
         def _proxy_ollama(self, body):
             path = self.path.split("?")[0]
             emb = app.cfg.get("embeddings") or {}
-            if path == "/v1/embeddings" and emb.get("url"):          # embeddings always stay local
-                url = emb["url"].rstrip("/") + "/embeddings"
+            if path in ("/v1/embeddings", "/api/embed", "/api/embeddings") and emb.get("url"):   # embeddings always stay local
+                return self._embeddings(body, emb, ollama_form=path.startswith("/api/"))
             else:
                 base = app.cfg.get("ollama_url")
                 if not base:
