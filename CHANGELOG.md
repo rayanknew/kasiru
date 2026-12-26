@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.2.0 — 2026-12-26
+
+The firewall release: what leaves is checked as a whole, not message by message.
+
+**Privacy**
+- The whole outgoing request is cleaned and checked: tools, answer schemas, tool arguments (keys and numbers too), `stop`, metadata. For `personal` only known request fields leave. Anything that cannot be checked (images, files, audio, unknown parts) goes to the local model.
+- `public` hides API keys, passwords, cards and seed phrases everywhere in the request.
+- Header names have no case; when header, body and client disagree, the stricter class wins; `min_class` per client.
+- Names are hidden by the words as written, so rare names in any case form are covered; a given-name rule for Russian and Ukrainian works next to the detectors. A surname that appears before the full name is hidden too.
+- A surname without a given name is recognised by its form (Russian and Ukrainian).
+- Two people are never merged into one: Мария and Марина, Александр and Александра stay apart. When a form fits both, the words come back exactly as written.
+- The `uk` extra now installs what its model needs to load; a Ukrainian model that is installed but does not load keeps Ukrainian text local and shows as `degraded`.
+- A detector that failed keeps the request local. A second look searches the cleaned request for names that are still readable.
+- An answer is restored only from tokens issued in the same request. API keys, cards and seed phrases are never written to the token table.
+- Spaced IBAN, cards of 13-19 digits, labelled passwords, IP addresses, document numbers, VIN and licence plates.
+- The dictionary file can no longer be seen half-written or be overwritten by two processes at once.
+
+**Routing**
+- `model: "auto"` picks a tier by size and kind of task; `auto` in the answer says why.
+- Limits hold under parallel load; `daily_cost` per client; a failing model rests alone, a rejected key rests the whole backend; a local model never rests.
+- A misspelt tier is a 400, not a silent local answer.
+- `POST /v1/kasiru/stop` closes the cloud or everything.
+
+**Server**
+- Real streaming from cloud backends with restoration on the fly; tool calls are sent whole; a cut stream ends with an error event.
+- Requests from web pages and unknown host names need a key. Without a key, loopback is no longer the administrator once keyed clients exist (`trust_localhost` brings it back).
+- `/health` answers while the local model sleeps and says so in `local_ready`.
+- Reload is all or nothing: a broken config leaves the old one working and returns 422.
+- Dockerfile with pinned, hashed dependencies and both language models.
+
+**Before upgrading**
+- `embeddings.url`, `ollama_url` and backends marked local must have an address in your own network, otherwise the server refuses to start (`own_machine: true` for a backend that really is yours).
+- `/api/chat` and `/api/generate` are closed unless `ollama_passthrough` is on: they bypass the data classes.
+
 ## 0.1.4 — 2026-10-27
 
 Silent-failure review: every degradation now reaches the audit line or refuses to start.

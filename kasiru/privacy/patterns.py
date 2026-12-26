@@ -11,26 +11,29 @@ try:
 except Exception:  # noqa: BLE001
     phonenumbers = None
 try:
-    from stdnum import bitcoin as _bitcoin, iban as _iban, luhn as _luhn
+    from stdnum import bitcoin as _bitcoin
 except Exception:  # noqa: BLE001
-    _luhn = _iban = _bitcoin = None
+    _bitcoin = None
 try:
     from mnemonic import Mnemonic as _Mn
     _BIP39 = set(_Mn("english").wordlist)
 except Exception:  # noqa: BLE001
     _BIP39 = None
 
+GAP = r"[ \u00a0\u202f\t-]{0,2}"      # copied from a bank page: no-break and double spaces
 PATTERNS = [
-    ("email", re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")),
+    ("email", re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.){1,8}[A-Za-z]{2,24}")),
     ("tg", re.compile(r"(?:https?://)?t\.me/[A-Za-z0-9_+/-]+")),
-    ("url", re.compile(r"https?://\S*(?:token|key|auth|session|password|pwd|secret)=\S*", re.I)),
-    ("iban", re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b")),
-    ("card", re.compile(r"\b(?:\d{4}[ -]?){3}\d{4}\b")),
+    ("url", re.compile(r"https?://\S{0,1000}?(?:token|key|auth|session|password|pwd|secret)=\S*", re.I)),
+    ("iban", re.compile(r"\b[A-Z]{2}\d{2}(?:[A-Z0-9]{11,30}|(?:[ \u00a0\u202f][A-Z0-9]{4}){2,7}(?:[ \u00a0\u202f][A-Z0-9]{1,4})?)\b")),
+    ("card", re.compile(r"(?<!\d)(?<!\d-)(?<!\d\.)(?:(?:\d{4}" + GAP + r"){3}\d{4}(?:" + GAP + r"\d{1,3})?|3[47]\d{2}" + GAP + r"\d{6}" + GAP + r"\d{5}|[3-6]\d{12,18})(?!\d)")),
     # access tokens of any kind never leave the machine
-    ("key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S)),
+    ("key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.{0,20000}?-----END [A-Z ]*PRIVATE KEY-----", re.S)),
     ("key", re.compile(r"\b(?:sk-[A-Za-z0-9_-]{20,}|sk-or-v1-[a-f0-9]{20,}|gsk_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}"
-                       r"|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|\d{8,10}:[A-Za-z0-9_-]{35}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
-                       r"|(?:api[_-]?key|token|secret|password|пароль|ключ)\s*[:=]\s*[\"']?[A-Za-z0-9_\-./+=]{8,}[\"']?)", re.I)),
+                       r"|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|\d{8,10}:[A-Za-z0-9_-]{35}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})", re.I)),
+    # "password: ..." - only the value (group v) is replaced, so JSON around it stays JSON
+    ("key", re.compile(r"(?:api[_-]?key|token|secret|password|passwd|pwd|пароль|ключ)[\"']?(?:\s{0,20}[:=]\s{0,20}|\s{1,5}[-\u2013\u2014]\s{1,5})"
+                       r"(?:\"(?P<v>[^\"\n]{6,})\"|'(?P<w>[^'\n]{6,})'|(?P<x>(?![\[\"'])[^\s\"',;}\]]{8,}))", re.I)),
     # crypto wallets: EVM, Bitcoin, Tron, TON, Monero, Litecoin, Dogecoin, XRP, Cardano, Cosmos, Solana / Polkadot
     ("crypto", re.compile(r"(?<![A-Za-z0-9/])(?:0x[a-fA-F0-9]{40}|bc1[a-z0-9]{25,62}|ltc1[a-z0-9]{25,62}|addr1[a-z0-9]{50,}|cosmos1[a-z0-9]{38}"
                           r"|(?:EQ|UQ|kQ|0Q)[A-Za-z0-9_-]{46}|-?\d:[a-f0-9]{64}|[48][1-9A-HJ-NP-Za-km-z]{94}"
@@ -38,7 +41,11 @@ PATTERNS = [
                           r"|T[A-Za-z1-9]{33}|[1-9A-HJ-NP-Za-km-z]{32,48})(?![A-Za-z0-9/])")),
     ("hex", re.compile(r"\b[a-fA-F0-9]{40,128}\b")),   # private keys, transaction hashes, session tokens
     ("code", re.compile(r"(?:ЄДРПОУ|ЕДРПОУ|ЕГРПОУ|ИНН|ІПН|ОГРН|РНОКПП|EDRPOU|VAT|EIN|SSN)\s*:?\s*[\d-]{8,12}", re.I)),
-    ("user", re.compile(r"(?<![\w/.])@[A-Za-z][A-Za-z0-9_]{3,}")),
+    ("ip", re.compile(r"(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\d.]\d)")),
+    ("doc", re.compile(r"(?:паспорт\w*|passport|посвідчення|удостоверение|ID[- ]?card)[^\n\d]{0,20}(?:[A-ZА-ЯІЇЄ]{1,2}\s?)?\d[\d ]{4,10}\d", re.I)),
+    ("vin", re.compile(r"\b(?=[A-Z0-9]*\d{4}\b)(?=\d*[A-Z])[A-HJ-NPR-Z0-9]{17}\b")),
+    ("plate", re.compile(r"\b[АВЕІКМНОРСТХABEIKMHOPCTX]{2} ?\d{4} ?[АВЕІКМНОРСТХABEIKMHOPCTX]{2}\b")),
+    ("user", re.compile(r"(?<![\w/.])@(?!(?:type|context|graph|value|language|container|media|import|param|params|return|returns|override|property|dataclass|staticmethod|classmethod)\b)[A-Za-z][A-Za-z0-9_]{3,}")),
     # postal addresses: street type (ru/uk/en/tr) + name + house number (+ building, flat / office); cities are left alone
     ("address", re.compile(r"(?<!\w)(?:ул\.?|улица|вул\.?|вулиця|просп\.?|проспект|пр-т|пер\.?|переулок|пров\.?|провулок|бул\.?|бульвар|наб\.?|набережная|шоссе|шосе|пл\.|площадь|майдан"
                            r"|street|st\.|avenue|ave\.|road|rd\.|lane|blvd\.?|sokak|sk\.|caddesi|cad\.|mahallesi|mah\.)"
@@ -48,11 +55,59 @@ PATTERNS = [
                            r"\s*,?\s*(?:No\.?:?|№)?\s*\d{1,4}[A-Za-z]?(?:\s*(?:/|Daire|D\.|Kat|Apt\.?|apt\.?|Office)\s*\d{1,3})?")),
 ]
 
-MISSING = [n for n, m in (("phonenumbers", phonenumbers), ("python-stdnum", _luhn), ("mnemonic", _BIP39)) if not m]
+ALWAYS = ("key", "card", "seed")
+"""Secrets hidden in every data class, public included, and never written to the token table."""
+
+
+def luhn(raw):
+    d = [int(c) for c in raw if c.isdigit()][::-1]
+    return len(d) >= 13 and (sum(d[::2]) + sum(sum(divmod(2 * x, 10)) for x in d[1::2])) % 10 == 0
+
+
+def iban_ok(raw):
+    """ISO 13616 checksum only: libraries also test national bank codes and turn down accounts that are genuine."""
+    s = re.sub(r"\s", "", raw)
+    return 15 <= len(s) <= 34 and int("".join(str(int(c, 36)) for c in s[4:] + s[:4])) % 97 == 1
+
+
+def substitute(text, make, kinds=None):
+    """Replace every validated identifier by ``make(kind, value)``."""
+    def one(kind):
+        def f(m):
+            g = next((k for k in ("v", "w", "x") if m.groupdict().get(k)), 0)
+            a, b = m.start(g) - m.start(), m.end(g) - m.start()
+            if kind in ("iban", "card") and not valid(kind, m.group(0)):      # the last groups may be something else: "... 7034 BIC", "... 1111 12"
+                for cut in [c.start() for c in re.finditer(r"[\s-]+", m.group(0))][::-1]:
+                    if cut >= 13 and valid(kind, m.group(0)[:cut]):
+                        return make(kind, m.group(0)[:cut]) + m.group(0)[cut:]
+                return m.group(0)
+            if not valid(kind, m.group(g), labelled=m.group(0)[:a] if g else ""):
+                return m.group(0)
+            return m.group(0)[:a] + make(kind, m.group(g)) + m.group(0)[b:]
+        return f
+    for a, b in reversed(find_seeds(text)):
+        text = text[:a] + make("seed", text[a:b]) + text[b:]
+    for kind, rx in PATTERNS:
+        if kinds is None or kind in kinds:
+            text = rx.sub(one(kind), text)
+    return text
+
+
+def present(text, regions, kinds=None):
+    """Kinds of identifiers readable in a text: the check of what is about to be sent."""
+    found = []
+    substitute(text, lambda kind, value: found.append(kind) or "", kinds)
+    if kinds is None:
+        phones = find_phones(text, regions)
+        found += ["phone"] * (len(phones) if phones is not None else sum(looks_like_phone(m) for m in PHONE.findall(text)))
+    return found
+
+
+MISSING = [n for n, m in (("phonenumbers", phonenumbers), ("python-stdnum", _bitcoin), ("mnemonic", _BIP39)) if not m]
 """Optional validators that are not installed; reported at startup, in ``kasiru check`` and in the audit record."""
 
 SEED_RUN = re.compile(r"\b(?:[a-z]{3,8}[ ,]+){11,23}[a-z]{3,8}\b")
-PHONE = re.compile(r"(?<![\d\w])\+?\d[\d\s()-]{8,}\d(?![\d\w])")
+PHONE = re.compile(r"(?<![\d\w])\+?\d[\d\s()-]{8,40}\d(?![\d\w])")
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}(?:\s*[-–/]\s*\d{4}-\d{2}-\d{2})?$")
 DATE_PREFIX = re.compile(r"\d{4}-\d{2}-\d{2}")
 
@@ -93,14 +148,36 @@ def find_phones(text, regions):
     return sorted(found.items())
 
 
-def valid(kind, raw):
+PASSWORD = re.compile(r"passw|pwd|пароль", re.I)
+UI_PHRASE = re.compile(r"введите|введіть|забыли|забули|подтверд|підтверд|неверн|невірн|пароль|минимум|мінімум|enter|your|forgot|must|should|required|invalid|confirm|password|at least", re.I)
+
+
+def looks_secret(raw, label):
+    """The value of "password: ..." or "token = ...": a secret, or a word, a phrase, a piece of program code?"""
+    v = raw.strip(".,!?«»()[] ")
+    if re.match(r"\[[^\W\d_]+-\d+\]", raw):
+        return False                                     # our own token
+    if re.fullmatch(r"(?:[^\W\d]\w*\.)+[^\W\d]\w*\(.*|[^\W\d]\w*\(\)?", raw) or re.fullmatch(r"(?:[^\W\d]+\.)+[^\W\d]+", raw):
+        return False                                     # a call or an attribute in code
+    if re.search(r"[\d!@#$%^&*+=/\\~|<>?()]", raw.rstrip(".,!? ")) or re.fullmatch(r"[A-Za-z]{20,}", v):
+        return True
+    if not PASSWORD.search(label):
+        return False
+    if " " in v:
+        return not UI_PHRASE.search(v)
+    if re.fullmatch(r"[^\W\d_]{8,}", v):
+        return not UI_PHRASE.search(v) and v not in ("Optional", "SecretStr", "undefined")
+    return "_" in v and not re.fullmatch(r"[a-z]+(?:_[a-z]+)+|[A-Z]+(?:_[A-Z]+)+", v)
+
+
+def valid(kind, raw, labelled=""):
     """Validators: card by Luhn, IBAN by checksum, crypto by shape / checksum, hex needs both digits and letters,
     'password: ...' only when the value looks like a real secret."""
     try:
-        if kind == "card" and _luhn:
-            return _luhn.is_valid(re.sub(r"\D", "", raw))
-        if kind == "iban" and _iban:
-            return _iban.is_valid(raw)
+        if kind == "card":
+            return raw[0] != "0" and luhn(raw)          # no card starts with 0; an all-zero UUID does
+        if kind == "iban":
+            return iban_ok(raw)
         if kind == "crypto":
             if re.fullmatch(r"[13][a-km-zA-HJ-NP-Z1-9]{25,34}|bc1[a-z0-9]{25,62}", raw):
                 return _bitcoin.is_valid(raw) if _bitcoin else True
@@ -109,9 +186,8 @@ def valid(kind, raw):
             return True
         if kind == "hex":
             return bool(re.search(r"\d", raw) and re.search(r"[a-fA-F]", raw))
-        if kind == "key" and raw.lower().startswith(("api", "token", "secret", "password", "пароль", "ключ")):
-            v = re.split(r"\s*[:=]\s*", raw, 1)[1].strip("\"'")
-            return bool(re.search(r"\d", v) or len(v) >= 16)
+        if labelled:
+            return looks_secret(raw, labelled)
     except Exception:  # noqa: BLE001
         return True   # a validator that crashes must not leave the value in clear text: tokenise on doubt
     return True

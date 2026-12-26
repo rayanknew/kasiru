@@ -37,16 +37,38 @@ def _clean(s):
     return re.sub(r"\s+", " ", s)
 
 
-def detect(text, max_chars=200000):
+def pieces(text, size=50000):
+    """The whole text in parts cut at a line or a space, so that no name is split and nothing is left unread."""
+    i = 0
+    while i < len(text):
+        j = min(len(text), i + size)
+        if j < len(text):
+            cut = text.rfind("\n", i + size // 2, j)
+            cut = cut if cut > 0 else text.rfind(" ", i + size // 2, j)
+            j = cut + 1 if cut > i else j
+        yield text[i:j]
+        i = j
+
+
+SPLIT = re.compile(r"\s*[,;/]\s*|\s+и\s+|\s+та\s+|\s+і\s+")
+
+
+def surfaces(names, raw):
+    """Pair normalised names with the words as they stand in the text; when they do not pair up, the whole piece."""
+    parts = [_clean(x) for x in SPLIT.split(_clean(raw))]
+    return list(zip(names, parts)) if len(parts) == len(names) else [(names[0], _clean(raw))] if names else []
+
+
+def detect(text):
     """-> {"persons": [...], "orgs": [...], "locs": [...]} normalised, de-duplicated; None if the library is missing."""
     try:
         n = _load()
     except Exception:  # noqa: BLE001
         return None
-    out = {"persons": [], "orgs": [], "locs": []}
+    out = {"persons": [], "orgs": [], "locs": [], "spans": []}
     seen = set()
-    for i in range(0, min(len(text), max_chars), 50000):
-        doc = n["Doc"](text[i:i + 50000])
+    for part in pieces(text):
+        doc = n["Doc"](part)
         doc.segment(n["seg"])
         doc.tag_morph(n["mt"])
         doc.tag_ner(n["ner"])
@@ -60,6 +82,8 @@ def detect(text, max_chars=200000):
             key = {"PER": "persons", "ORG": "orgs", "LOC": "locs"}.get(s.type)
             if not key:
                 continue
+            if key != "locs":
+                out["spans"] += [[key, n_, raw] for n_, raw in surfaces([_clean(x) for x in SPLIT.split(_clean(s.normal or s.text))], s.text) if len(raw) >= 3]
             # one span may glue several names: "Олег, Женя", "Максим и Зия"
             for name in re.split(r"\s*[,;/]\s*|\s+и\s+|\s+та\s+", _clean(s.normal or s.text)):
                 name = _clean(name)

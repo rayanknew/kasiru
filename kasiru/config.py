@@ -9,8 +9,11 @@ Kasiru keeps three kinds of files apart:
 * audit    ``audit_file`` in the config (default ``<state>/audit.jsonl``): one JSON line per request,
            never the text itself.
 """
+import hmac
+import ipaddress
 import json
 import os
+import urllib.parse
 
 CONF_DIR = os.path.expanduser(os.environ.get("KASIRU_CONF_DIR", "~/.config/kasiru"))
 STATE_DIR = os.path.expanduser(os.environ.get("KASIRU_STATE_DIR", "~/.local/state/kasiru"))
@@ -24,6 +27,10 @@ DEFAULTS = {
     "audit_file": None,            # None -> <state>/audit.jsonl
     "ollama_url": None,            # set to proxy /api/* to an Ollama instance (legacy clients)
     "max_body_mb": 64,
+    "trust_localhost": False,      # True: a keyless request from this machine is the administrator even when clients have keys
+    "allowed_hosts": [],           # extra Host names the gateway answers to (its public or proxy domain)
+    "ollama_passthrough": False,   # True: raw /api/chat and /api/generate are forwarded (no classes, no routing)
+    "auto": {},                    # automatic tier: {"long_tokens": 24000, "map": {"simple": "cheap", ...}}
     "privacy": {
         "ner": "auto",             # auto | natasha | ollama | off
         "ner_model": None,         # Ollama model for the LLM detector (fallback when natasha is unavailable)
@@ -34,12 +41,34 @@ DEFAULTS = {
         "phone_regions": ["US", "GB", "DE", "UA", "RU", "TR"],
         "generic_words": [],       # extra lower-case words the detector must never treat as names
     },
-    "clients": {},                 # {"name": {"key": "...", "key_env": "ENV", "class": "secret", "default_class": "...", "admin": false}}
+    "clients": {},                 # {"name": {"key" | "key_env", "class": forced, "min_class": floor, "default_class",
+                                   #   "tiers": [allowed], "default_tier", "daily_cost": $, "any_model": false, "admin": false}}
                                    # a client without key / key_env is "proxy-trusted": selected by X-Client from a loopback connection
     "embeddings": None,            # {"url": "http://127.0.0.1:8084/v1"} -> /v1/embeddings is proxied there (always local)
     "backends": {},
     "tiers": {},
 }
+
+
+def strictest(*classes):
+    """The most restrictive of the given classes; None is ignored, an unknown name counts as secret."""
+    known = [c if c in DATA_CLASSES else "secret" for c in classes if c is not None]
+    return min(known, key=DATA_CLASSES.index) if known else None
+
+
+def own_address(url):
+    """True for a loopback, private or Tailscale address, or a name that only resolves inside the owner's network."""
+    host = (urllib.parse.urlsplit(url or "").hostname or "").lower()
+    try:
+        ip = ipaddress.ip_address(host)
+        return ip.is_loopback or ip.is_private or ip in ipaddress.ip_network("100.64.0.0/10")
+    except ValueError:
+        return bool(host) and ("." not in host or host.endswith((".local", ".internal", ".lan", ".ts.net", ".localhost")))
+
+
+def cloud_model(model):
+    """Ollama serves some models from its own cloud under a local address: gpt-oss:120b-cloud."""
+    return str(model).lower().endswith(("-cloud", ":cloud"))
 
 
 def _merge(base, over):
@@ -118,6 +147,17 @@ class Config:
             for c in cands:
                 if ":" not in c or c.split(":", 1)[0] not in d["backends"]:
                     raise ValueError("config: tier %r references unknown backend in %r" % (tier, c))
+                backend, model = c.split(":", 1)
+                if self.is_local(backend) and cloud_model(model):
+                    raise ValueError("config: %s runs in the Ollama cloud; put it in a backend with \"local\": false" % c)
+        for name, b in d["backends"].items():
+            url = b.get("url") or (d.get("ollama_url") or "http://127.0.0.1:11434" if b.get("kind") == "ollama" else "")
+            if self.is_local(name) and not own_address(url) and not b.get("own_machine"):
+                raise ValueError("config: backend %s counts as local but its address is outside your network; "
+                                 "set \"local\": false, or \"own_machine\": true if it really is yours" % name)
+        for what, url in (("embeddings.url", (d.get("embeddings") or {}).get("url")), ("ollama_url", d.get("ollama_url")), ("privacy.ollama_url", d["privacy"].get("ollama_url"))):
+            if url and not own_address(url):
+                raise ValueError("config: %s sees texts in full and must be an address in your own network" % what)
         lb = d["tiers"]["local"][0].split(":", 1)[0]
         if not self.is_local(lb):
             raise ValueError("config: tiers.local[0] (%s) is not a local backend" % lb)
@@ -138,12 +178,18 @@ class Config:
                 if not self.is_local(backend) and b.get("daily_cost") and not ((b.get("prices") or {}).get(model) or b.get("price_in") or b.get("price_out")):
                     raise ValueError("config: backend %s has daily_cost but no price for %s (price_in/price_out or prices[model])" % (backend, model))
         for name, c in d["clients"].items():
+            for k in ("class", "min_class", "default_class"):
+                if c.get(k) is not None and c[k] not in DATA_CLASSES:
+                    raise ValueError("config: client %s: unknown %s %r" % (name, k, c[k]))
+            for t in list(c.get("tiers") or []) + [c.get("default_tier") or "auto"]:
+                if t != "auto" and t not in d["tiers"] and ":" not in t:
+                    raise ValueError("config: client %s: unknown tier %r" % (name, t))
             if c.get("key_env") and not self.env.get(c["key_env"]):
                 raise ValueError("config: client %s: key_env %s is not set" % (name, c["key_env"]))
 
     def is_local(self, backend):
         b = self.backends.get(backend) or {}
-        return b.get("kind") == "ollama" or bool(b.get("local"))
+        return bool(b.get("local", b.get("kind") == "ollama"))
 
     def client_key(self, name):
         c = self.data["clients"][name]
@@ -160,6 +206,6 @@ class Config:
     def client_by_key(self, key):
         """-> (name, client dict) for a bearer key, or (None, None)."""
         for name in self.data["clients"]:
-            if key and self.client_key(name) == key:
+            if key and hmac.compare_digest(str(self.client_key(name) or "").encode(), key.encode()):
                 return name, self.data["clients"][name]
         return None, None

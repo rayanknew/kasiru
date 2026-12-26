@@ -1,10 +1,29 @@
 """Atomic JSON files with a .bak copy and 0600 permissions (the token table holds real names and keys)."""
+import contextlib
 import json
 import os
+import shutil
 import sys
 import threading
 
+try:
+    import fcntl
+except ImportError:                 # Windows: one process only
+    fcntl = None
+
 _save_lock = threading.Lock()
+
+
+@contextlib.contextmanager
+def locked(path):
+    """Between processes: the command line and the server must not rewrite one file at the same time."""
+    if fcntl is None:
+        yield
+        return
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path + ".lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
 
 
 def load(path, default, required=False):
@@ -34,7 +53,7 @@ def save(path, obj):
             json.dump(obj, f, ensure_ascii=False, indent=1)
         if os.path.exists(path):
             try:
-                os.replace(path, path + ".bak")
+                shutil.copy2(path, path + ".bak")      # a copy, so the file itself never disappears, not even for a moment
             except OSError:
                 pass
         os.replace(tmp, path)

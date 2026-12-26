@@ -59,7 +59,7 @@ def cmd_scrub(a):
     text = open(a.file, encoding="utf-8").read() if a.file else sys.stdin.read()
     state = tempfile.mkdtemp(prefix="kasiru-scrub-")
     p = Privacy(cfg.conf_dir, state, cfg.privacy, log=lambda *x: None)
-    out, rep = p.scrub(text, a.data_class, use_ner=not a.no_ner)
+    out, rep = p.scrub(text, a.data_class, use_ner=not a.no_ner, learn=False)
     print(out)
     print("---", json.dumps({k: rep[k] for k in ("replaced", "secret_lines", "secret_blocks", "ner_new")}, ensure_ascii=False), file=sys.stderr)
     shutil.rmtree(state, ignore_errors=True)
@@ -67,7 +67,13 @@ def cmd_scrub(a):
 
 def cmd_entities(a):
     """Review the dictionary: pending hits wait for the owner's decision."""
+    from .privacy.store import locked
     cfg = Config(a.config)
+    with locked(cfg.entities_file):
+        _entities(a, cfg)
+
+
+def _entities(a, cfg):
     path = cfg.entities_file
     e = json.load(open(path, encoding="utf-8")) if os.path.exists(path) else {}
     for k in ("persons", "orgs", "ignore", "auto"):

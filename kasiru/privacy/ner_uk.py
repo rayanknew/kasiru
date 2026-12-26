@@ -1,5 +1,5 @@
 """Ukrainian NER on spaCy (``uk_core_news_lg``, CPU), complementing Natasha where the text is Ukrainian.
-Runs only when the text contains Ukrainian letters (і ї є ґ); otherwise returns empty lists without loading anything.
+Runs only when the text contains a Ukrainian letter (і ї є ґ); otherwise returns empty lists without loading anything.
 Entities are lemmatised with the reference lemmatizer; places are reported so other detectors' false "persons" can be dropped.
 ``detect()`` returns None when spaCy or the model is unavailable.
 """
@@ -7,6 +7,7 @@ import re
 import threading
 
 from . import lemma as _lemma
+from .ner_ru import SPLIT, pieces, surfaces
 
 _lock = threading.Lock()
 _nlp = None
@@ -31,7 +32,13 @@ def available():
         return False
 
 
-def is_ukrainian(text, min_hits=3):
+def installed():
+    """spaCy and the model are there, so somebody counts on them: failing to load must not pass in silence."""
+    import importlib.util
+    return all(importlib.util.find_spec(m) is not None for m in ("spacy", MODEL))
+
+
+def is_ukrainian(text, min_hits=1):
     return len(UK_LETTERS.findall(text)) >= min_hits
 
 
@@ -40,17 +47,17 @@ def _clean(s):
     return re.sub(r"\s+", " ", s)
 
 
-def detect(text, max_chars=200000):
+def detect(text):
     if not is_ukrainian(text):
-        return {"persons": [], "orgs": [], "locs": []}
+        return {"persons": [], "orgs": [], "locs": [], "spans": []}
     try:
         nlp = _load()
     except Exception:  # noqa: BLE001
         return None
-    out = {"persons": [], "orgs": [], "locs": []}
+    out = {"persons": [], "orgs": [], "locs": [], "spans": []}
     seen = set()
-    for i in range(0, min(len(text), max_chars), 50000):
-        doc = nlp(text[i:i + 50000])
+    for part in pieces(text):
+        doc = nlp(part)
         for ent in doc.ents:
             key = {"PER": "persons", "ORG": "orgs", "LOC": "locs"}.get(ent.label_)
             if not key:
@@ -66,6 +73,7 @@ def detect(text, max_chars=200000):
                         seen.add(v.lower())
                         out["locs"].append(v)
                 continue
+            out["spans"] += [[key, n_, raw] for n_, raw in surfaces([_clean(x) for x in SPLIT.split(_clean(cand))], ent.text) if len(raw) >= 3]
             for name in re.split(r"\s*[,;/]\s*|\s+і\s+|\s+та\s+|\s+и\s+", _clean(cand)):
                 name = _clean(name)
                 if len(name) < 3 or name.lower() in seen:

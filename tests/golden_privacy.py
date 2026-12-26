@@ -48,8 +48,8 @@ CASES = [
      ["Руслан Бойко", "Руслана Бойко"], ["Мастера", "брат"]),
     ("Код ЄДРПОУ 12345678 и ИНН 1234567890 компании ТОВ «Юнікс Трейд» — директор Пётр Васильевич Орлик.",
      ["12345678", "1234567890", "Юнікс Трейд", "Пётр Васильевич Орлик"], ["директор"]),
-    ("Согласившийся подрядчик, Приехавший в офис Менеджер и Начальник отдела эскалировали вопрос к Богдану Ткачуку; Самовольно уехал.",
-     ["Богдану Ткачуку"], ["Согласившийся", "Приехавший", "Менеджер", "Начальник", "Самовольно", "подрядчик"]),
+    ("Согласившийся подрядчик, Приехавший в офис Менеджер и Начальник отдела эскалировали вопрос к Богдану Вигаданчуку; Самовольно уехал.",
+     ["Богдану Вигаданчуку"], ["Согласившийся", "Приехавший", "Менеджер", "Начальник", "Самовольно", "подрядчик"]),
     ("Ключи: sk-or-v1-0123456789abcdef0123456789abcdef, AIzaSyD-ExampleKeyExampleKeyExampleKey1, ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij, бот 123456789:AAHfakeTokenFakeTokenFakeTokenFakeT1, "
      "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c, пароль: Qwe12345!, приватник 1e99423a4ed27608a15a2616a2b0e9e52ced330ac530edcc32c8ffc6a526aedd, обычное слово Приложение.",
      ["sk-or-v1-0123456789abcdef0123456789abcdef", "AIzaSyD-ExampleKeyExampleKeyExampleKey1", "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij", "123456789:AAHfakeTokenFakeTokenFakeTokenFakeT1",
@@ -81,12 +81,12 @@ for text, must_go, must_stay in CASES:
         if x.lower() not in out.lower() and not any(x.lower() in k.lower() for k in rep["secret"]):
             print("  FAIL hidden by mistake / lost:", repr(x))
             fails += 1
-    back = P.unscrub(out)
+    back = P.unscrub(out, rep["issued"])
     if re.search(r"\[(?:person|org|term|email|phone|user|code|tg|card|iban)-\d+\]", back, re.I):
         print("  FAIL a token is left in the restored text")
         fails += 1
     if P.leak_check(out):
-        print("  FAIL symmetry: scrub left a value the leak check sees:", P.last_leaks)
+        print("  FAIL symmetry: scrub left a value the leak check sees:", P.leaks(out))
         fails += 1
 
 for w, lang, lem, bad in [("Дана", "ru", "дана", False), ("дана", "ru", "дать", True), ("просьба", "ru", "просьба", True), ("Партнерша", "ru", "партнерша", True),

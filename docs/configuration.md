@@ -13,6 +13,10 @@ goes to `$KASIRU_STATE_DIR` (default `~/.local/state/kasiru`).
 | `audit_file` | `<state>/audit.jsonl` | one JSON line per request, no text |
 | `ollama_url` | none | when set, `/api/*` and `/v1/embeddings` are proxied to this Ollama for legacy clients |
 | `max_body_mb` | 64 | request size limit |
+| `trust_localhost` | false | a loopback call without a key is the administrator even when keyed clients exist |
+| `allowed_hosts` | `[]` | host names, besides own-network addresses, that may be used to reach the gateway without a key |
+| `ollama_passthrough` | false | open the raw `/api/chat`, `/api/generate`, `/api/show`: they bypass data classes and the audit |
+| `auto` | `{}` | `long_tokens` and `map` (`simple`, `normal`, `hard`, `long` to tier names) for `model: "auto"` |
 | `plugins` | `[]` | `"module:Class"` hooks, see [plugins.md](plugins.md) |
 
 ## `backends`
@@ -22,7 +26,8 @@ goes to `$KASIRU_STATE_DIR` (default `~/.local/state/kasiru`).
   "kind": "openai",                      // openai (any OpenAI-compatible chat endpoint) | ollama (native /api/chat)
   "url": "https://api.groq.com/openai/v1",
   "key": "GROQ_API_KEY",                 // name of the variable in env; omit for keyless local servers
-  "local": false,                        // true = runs on this machine: no pseudonymisation, may take secret
+  "local": false,                        // true = your own machine: no pseudonymisation, may take secret; the address must be in your network
+  "own_machine": false,                  // confirm a local backend whose address is public
   "classes": ["personal", "public"],     // which data classes may be sent here; secret is allowed only for local
   "daily_requests": 900, "daily_tokens": 180000, "daily_cost": 1.0,
   "cooldown_s": 600,                     // pause after 429 (if the provider gives no retry-after) and after 5xx
@@ -56,10 +61,11 @@ and used for the split-mode secret part. A request may also name `backend:model`
 ```
 
 A candidate is skipped when: the data class is not in its `classes`; the key is missing; a daily limit is spent;
-it is cooling down; the leak check finds a protected value in the cleaned text (then the request continues to the
-next candidate and ends up local); the request carries `tools` and the backend is a cloud without `allow_tools`
-(for `personal`). Errors: 429 → cool-down for `retry-after` or `cooldown_s`; 502/503/529 → one retry after 7 s;
-other 5xx → cool-down; network errors → one retry; a looping local answer → one retry with anti-repeat sampling.
+it is cooling down; the text would not fit the model; the request carries `tools` and the backend is a cloud without `allow_tools`
+(for `personal`). A request that fails the privacy check goes to the local backend at once.
+Errors: 429 rests the model for `retry-after` or `cooldown_s`; a rejected key or an empty account rests the whole
+backend; 502/503/529 and network errors get one retry, and three failures in a row rest the model; a local backend
+never rests; a looping local answer → one retry with anti-repeat sampling.
 
 ## `clients`
 
@@ -78,11 +84,16 @@ other 5xx → cool-down; network errors → one retry; a looping local answer �
 | `default_class` | used when the request names none |
 | `default_tier` | used when the request names no model |
 | `secret_mode` | `local` (default) or `split` |
-| `admin` | may call `/v1/kasiru/entities` and `/v1/kasiru/reload` |
+| `min_class` | the least strict class allowed: a request may be stricter, never looser |
+| `tiers` | tiers this client may use; others are a 403 |
+| `any_model` | may name `backend:model` outside the tiers |
+| `daily_cost` | dollars per day for this client |
+| `admin` | may call `/v1/kasiru/entities`, `/v1/kasiru/reload` and `/v1/kasiru/stop` |
 
 A client entry without `key` / `key_env` is *proxy-trusted*: a reverse proxy that checks keys itself sets `X-Client`
 to that name, and Kasiru accepts it from loopback connections only. With `clients` empty the gateway trusts whoever
-can connect. A loopback connection without any key or `X-Client` is the local administrator.
+can connect. Once any client has a key, a loopback call
+without one gets 401 unless `trust_localhost` is set.
 
 `"embeddings": {"url": "http://127.0.0.1:8084/v1"}` proxies `/v1/embeddings` to a local embeddings server; without it
 the request goes to `ollama_url` like other `/api/*` paths.
@@ -115,4 +126,5 @@ audit line and the report.
 | `POST /v1/chat/completions` | client | the gateway |
 | `GET /v1/kasiru/stats` | client | today's quotas, cool-downs, dictionary and token counters |
 | `GET /v1/kasiru/entities` | admin | the dictionary |
-| `POST /v1/kasiru/reload` | admin | reload config and dictionary, purge stale tokens |
+| `POST /v1/kasiru/reload` | admin | reload config and dictionary, purge stale tokens; 422 and no change when the config is wrong |
+| `POST /v1/kasiru/stop` | admin | `{"stop": "cloud"}`, `{"stop": "all"}` or `{"stop": null}` |

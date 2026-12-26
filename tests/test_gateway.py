@@ -1,4 +1,5 @@
 """End-to-end tests of the HTTP gateway against fake upstreams: routing, classes, tool calls, streaming, auth, quotas."""
+import atexit
 import json
 import os
 import shutil
@@ -101,8 +102,13 @@ class ProxyTrusted(unittest.TestCase):
     def test_unknown_header_name_without_key_is_refused(self):
         self.assertEqual(call("/v1/models", key=None, headers={"X-Client": "nobody"})[0], 401)
 
-    def test_loopback_without_anything_is_admin(self):
-        self.assertEqual(call("/v1/kasiru/entities", key=None)[0], 200)
+    def test_loopback_without_a_key_is_nobody(self):
+        self.assertEqual(call("/v1/kasiru/entities", key=None)[0], 401)
+        APP.cfg.data["trust_localhost"] = True
+        try:
+            self.assertEqual(call("/v1/kasiru/entities", key=None)[0], 200)
+        finally:
+            APP.cfg.data["trust_localhost"] = False
 
 
 class Embeddings(unittest.TestCase):
@@ -160,12 +166,14 @@ class Routing(unittest.TestCase):
         APP.router.quota["cooldown"].clear()   # undo the cool-down for the following tests
 
     def test_explicit_backend_model(self):
-        code, resp = chat("hello", model="llama:other")
-        self.assertEqual(resp["model"], "llama:other")
+        self.assertEqual(chat("hello", model="llama:m")[1]["model"], "llama:m")
+        self.assertEqual(chat("hello", model="m")[1]["model"], "llama:m")            # a configured model by its bare name
 
-    def test_bare_model_name_means_local(self):
-        code, resp = chat("hello", model="some-local-model")
-        self.assertEqual(resp["kasiru"]["backend"], "llama")
+    def test_unknown_model_or_tier_is_refused(self):
+        for typo in ("gud", "llama:other", "some-local-model"):
+            code, resp = chat("hello", model=typo)
+            self.assertEqual(code, 400, typo)
+            self.assertIn("good", resp["error"]["message"])
 
 
 class Visibility(unittest.TestCase):
@@ -197,7 +205,7 @@ class Visibility(unittest.TestCase):
         CLOUD.raw_response = b"<html>proxy error</html>"
         code, resp = chat("hello", model="good")
         self.assertEqual(code, 200)
-        self.assertTrue(any("bad response shape" in (r.get("error") or "") for r in resp["kasiru"]["route"]))   # recorded as a 502 ...
+        self.assertTrue(any("502 transient" == r.get("error") for r in resp["kasiru"]["route"]))   # recorded as a 502 ...
         self.assertEqual(resp["kasiru"]["backend"], "gemini")                                                      # ... then retried once, like any transient 502
 
     def test_audit_carries_detector_label(self):
@@ -240,11 +248,11 @@ class Streaming(unittest.TestCase):
         text = "".join(json.loads(l[5:])["choices"][0]["delta"].get("content") or "" for l in lines[:-1] if json.loads(l[5:]).get("choices"))
         self.assertEqual(text.strip(), "echo: one two three")
 
-    def test_cloud_stream_is_one_restored_chunk(self):
+    def test_cloud_stream_is_restored(self):
         code, raw = call("/v1/chat/completions", {"model": "good", "stream": True, "messages": [{"role": "user", "content": "Jane Example"}]}, raw=True)
         lines = [l for l in raw.decode().split("\n") if l.startswith("data:")]
-        self.assertEqual(len(lines), 2)
-        self.assertIn("Jane Example", lines[0])
+        text = "".join(json.loads(l[5:])["choices"][0]["delta"].get("content") or "" for l in lines[:-1])
+        self.assertEqual(text, "echo: Jane Example")
 
 
 class Quotas(unittest.TestCase):
@@ -271,7 +279,8 @@ class Validation(unittest.TestCase):
             Config(p)
 
 
-def tearDownModule():
+@atexit.register          # not tearDownModule: other test modules use the same server
+def _stop():
     SRV.shutdown()
     SRV.server_close()
     LOCAL.close()

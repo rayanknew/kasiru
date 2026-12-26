@@ -38,11 +38,14 @@
 | `config.py` | paths, defaults, validation (a cloud backend may never accept `secret`) |
 | `server.py` | HTTP, auth, streaming transport |
 | `pipeline.py` | the stages and plugin hooks |
-| `router.py` | candidates, quotas, cool-downs, per-backend concurrency, prices |
+| `router.py` | candidates, reservations and limits, rests after failures, concurrency, prices, the stop switch |
+| `auto.py` | the tier for `model: "auto"` |
+| `restore.py` | restoration inside a stream |
 | `backends.py` | upstream calls, tool-call pass-through, loop detection |
 | `privacy/core.py` | the four layers, tokens, leak check |
 | `privacy/patterns.py` | identifiers and validators |
 | `privacy/lemma.py` | the reference lemmatizer (ru / uk / en) |
+| `privacy/given.py` | people by a known given name (ru / uk) |
 | `privacy/ner_ru.py`, `ner_uk.py` | detectors and lemma-based dictionary matching |
 | `audit.py` | the log |
 | `cli.py` | `init`, `serve`, `check`, `scrub`, `entities`, `report` |

@@ -5,11 +5,12 @@
 | Class | Where it may go | What happens to the text |
 |---|---|---|
 | `secret` | local backends only | nothing |
-| `personal` | cloud candidates of the tier, after the leak check | four layers, reversible |
-| `public` | cloud as is | only secret markup is cut out |
+| `personal` | cloud candidates of the tier, after the last check | four layers, reversible; only known request fields leave |
+| `public` | cloud | API keys, passwords, cards, seed phrases and secret markup are hidden, the rest is untouched |
 
-The class is decided once, in `Pipeline.classify`: a client's forced `class` wins, then the `X-Data-Class` header
-or `data_class` body field, then the client's `default_class`, then the global default.
+The class is decided once, in `Pipeline.classify`: a client's forced `class` wins. Otherwise the stricter
+of the `X-Data-Class` header and the `data_class` body field, never looser than the client's `min_class`; with neither,
+the client's `default_class`, then the global default.
 
 ## Four layers
 
@@ -39,15 +40,25 @@ person gets the same token in every request, so the cloud model can reason about
 in `content` (string or parts) and in `tool_calls[].function.arguments`, case-insensitively and tolerating spaces
 around the hyphen. Tokens of entities the owner removed from the dictionary are purged on reload.
 
-## The leak check
+Only tokens issued in the same request are restored: a token that arrives in someone else's text stays a token. API
+keys, cards and seed phrases live in memory for the length of the request and are never written to disk.
 
-Before every cloud call the cleaned messages are searched for every active value longer than four characters, by word
-boundary, folded for case and ё/е. Any hit skips that candidate; the request continues down the tier and ends on the
-local backend. The audit line records `forced_local: leak` and the log names the kinds involved.
+## The last check
+
+`Privacy.readable` looks at exactly what is about to be sent, keys and numbers included:
+
+- an identifier that is still readable (for example an e-mail used as a property name);
+- a known value from the dictionary or the token table;
+- a name the detector still sees after cleaning.
+
+Any hit sends the request to the local backend. The same happens when the detector failed and when the request holds
+something that cannot be checked: an image, a file, audio, an unknown kind of part. The audit line records the reason in
+`forced_local`, never the value.
 
 Symmetry rule: every filter that the leak check applies must be matched by the substitution, and vice versa. A
 dictionary entry the regex cannot match but the leak check can see would push every request local without an error;
-the golden set checks `leak_check(scrub(text)) == 0` for all cases.
+the golden set checks for all cases that nothing is left after cleaning. `tests/names_recall.py` measures how many rare
+names stay readable in different case forms.
 
 ## Reviewing the dictionary
 
@@ -71,5 +82,12 @@ curl -s -X POST http://127.0.0.1:8081/v1/kasiru/reload -H "Authorization: Bearer
 
 ## What the layer does not promise
 
-Detection is statistical; a name the detector misses and the dictionary does not know will leave in clear text under
-`personal`. Use `secret` for anything that must not leave, and `kasiru scrub` to inspect what the cloud would see.
+Detection is statistical; a name that every layer misses and the dictionary does not know will leave in clear text under
+`personal`. Dates of birth, cities and addresses written in words (`jane (at) example`) are not hidden, and a story can
+identify a person without a single name. In `public` names are not hidden at all.
+
+**A surname alone** at the start of a sentence stays readable when it is also an ordinary word (`Коваль чекає`), unless the
+dictionary knows the person.
+
+**English names** have no detector in the Natasha setup: only the dictionary hides them. Add the people you write about in English
+with `kasiru entities add person`, or send such texts as `secret`. Use `secret` for anything that must not leave, and `kasiru scrub` to inspect what the cloud would see.
